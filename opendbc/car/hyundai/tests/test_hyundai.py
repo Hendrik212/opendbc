@@ -11,10 +11,10 @@ from opendbc.car.hyundai.radar_interface import HYUNDAI_RADAR_TRACK_SPECS, RADAR
                                                 RADAR_500_53F, RADAR_602_617, RadarInterface, get_detected_radar_tracks, \
                                                 is_radar_track_measured, is_radar_track_valid
 from opendbc.car.hyundai.values import CAR, DATE_FW_ECUS, \
-                                         FW_QUERY_CONFIG, CANFD_FUZZY_WHITELIST, \
+                                         CANFD_FUZZY_WHITELIST, \
                                          PLATFORM_CODE_ECUS, HYUNDAI_VERSION_REQUEST_LONG, \
                                          HyundaiFlags, get_platform_codes, HyundaiSafetyFlags, \
-                                         NON_SCC_CAR
+                                         NON_SCC_CAR, match_fw_to_car_fuzzy
 from opendbc.car.hyundai.fingerprints import FW_VERSIONS
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, RadarType
 from opendbc.testing import fuzzy_test
@@ -1113,7 +1113,7 @@ class TestHyundaiFingerprint(unittest.TestCase):
         continue
 
       CP = CarParams(carFw=car_fw)
-      matches = FW_QUERY_CONFIG.match_fw_to_car_fuzzy(build_fw_dict(CP.carFw), CP.carVin, FW_VERSIONS)
+      matches = match_fw_to_car_fuzzy(build_fw_dict(CP.carFw), CP.carVin, FW_VERSIONS)
       if len(matches) == 1:
         assert list(matches)[0] == platform
       else:
