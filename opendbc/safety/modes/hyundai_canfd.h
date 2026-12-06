@@ -261,6 +261,10 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     {0x200, 1,  8, .check_relay = false},  // ADRV_0x200
     {0x345, 1,  8, .check_relay = false},  // ADRV_0x345
     {0x1DA, 1, 32, .check_relay = false},  // ADRV_0x1da
+    // TEST BUILD (radar-feed-test): the ADAS DRV's A-CAN inputs to the front radar, which idles
+    // without them once the ADAS DRV is disabled. Motion data only, no actuation.
+    {0x100, 0, 24, .check_relay = false},  // ADRV_0x100: ego motion
+    {0x500, 0, 16, .check_relay = false},  // ADRV_0x500: alive counter
   };
 
   static const CanMsg HYUNDAI_CANFD_LFA_STEERING_TX_MSGS[] = {
