@@ -13,6 +13,10 @@ from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 Ecu = CarParams.Ecu
 
+# what the ADAS DRV forwards to the EPS as LFA torque (measured, stock long): clip and per-frame slew
+ADAS_DRV_LFA_STEER_MAX = 384
+ADAS_DRV_LFA_STEER_DELTA = 10
+
 
 class CarControllerParams:
   ACCEL_MIN = -3.5 # m/s^2
@@ -38,6 +42,15 @@ class CarControllerParams:
         self.STEER_THRESHOLD = 250
         self.STEER_DELTA_UP = 2
         self.STEER_DELTA_DOWN = 3
+
+      # openpilot long on LKA-steering cars silences the ADAS DRV. With stock long it re-sends our
+      # LKAS torque to the EPS as LFA, clipped to 384 and slewed ~10/frame; sent straight to the EPS,
+      # the fork limits (up to 450, 25+/frame) trip MDPS_LkaFailSta (Ioniq 6 routes 2be vs 2bc,
+      # 2026-12-06). Keep the ADAS DRV's envelope; STEER_SCALE (gains) is untouched.
+      if CP.openpilotLongitudinalControl and CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
+        self.STEER_MAX = min(self.STEER_MAX, ADAS_DRV_LFA_STEER_MAX)
+        self.STEER_DELTA_UP = min(self.STEER_DELTA_UP, ADAS_DRV_LFA_STEER_DELTA)
+        self.STEER_DELTA_DOWN = min(self.STEER_DELTA_DOWN, ADAS_DRV_LFA_STEER_DELTA)
 
     # To determine the limit for your car, find the maximum value that the stock LKAS will request.
     # If the max stock LKAS request is <384, add your car to this list.
