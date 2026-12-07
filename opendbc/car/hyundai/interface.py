@@ -22,6 +22,18 @@ Ecu = structs.CarParams.Ecu
 ENABLE_BUTTONS = (ButtonType.accelCruise, ButtonType.decelCruise, ButtonType.cancel, ButtonType.mainCruise)
 
 
+def _ioniq6_in_park(can_recv, bus: int, timeout: float = 1.0) -> bool:
+  """Gear P from ACCELERATOR (0x35) byte 24 (DBC GEAR, 0 = P) on ECAN. False when not seen within timeout."""
+  end = time.monotonic() + timeout
+  while time.monotonic() < end:
+    for pkt in can_recv():
+      for msg in pkt:
+        if msg.src == bus and msg.address == 0x35 and len(msg.dat) > 24:
+          return (msg.dat[24] & 0x7) == 0
+    time.sleep(0.01)
+  return False
+
+
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
@@ -285,13 +297,19 @@ class CarInterface(CarInterfaceBase):
       else:
         verify_addrs = [0x1A0]
 
+      is_ioniq6_lka = CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and bool(CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG.value)
       disabled = disable_ecu(can_recv, can_send, bus=bus, addr=addr, com_cont_req=communication_control,
-                             verify_silence_addrs=verify_addrs, verify_silence_timeout=5.0)
+                             verify_silence_addrs=verify_addrs, verify_silence_timeout=5.0, require_silence=is_ioniq6_lka)
 
       # Ioniq 6: ADAS ECU at 0x730 ignores UDS commands when the car is started directly into
       # full ready state. A soft reset (0x11 0x03) forces the ECU to reboot, creating a brief
       # window where it accepts the extended diagnostic session and communication control commands.
-      if not disabled and CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG.value:
+      # It also takes the session but ignores 0x28 when openpilot (re)starts while the car is already Ready, e.g. a
+      # comma reboot mid-session (routes 2c9-2cb): 0x1A0 kept coming, relay malfunction. disable_ecu now reports that
+      # as a failure. The reset restarts the ADAS DRV, which would drop an active stock ACC, so only in P.
+      if not disabled and is_ioniq6_lka and not _ioniq6_in_park(can_recv, bus):
+        carlog.error("ADAS DRV still transmitting and the car is not in P: no soft reset")
+      elif not disabled and is_ioniq6_lka:
         ECU_SOFT_RESET = b'\x11\x03'
         ECU_SOFT_RESET_RESPONSE = b'\x51\x03'
         try:
@@ -300,8 +318,9 @@ class CarInterface(CarInterfaceBase):
         except Exception:
           pass
         time.sleep(2)
-        disable_ecu(can_recv, can_send, bus=bus, addr=addr, com_cont_req=communication_control,
-                    verify_silence_addrs=verify_addrs, verify_silence_timeout=5.0)
+        if not disable_ecu(can_recv, can_send, bus=bus, addr=addr, com_cont_req=communication_control,
+                           verify_silence_addrs=verify_addrs, verify_silence_timeout=5.0, require_silence=True):
+          carlog.error("ADAS DRV still transmitting after soft reset")
 
     # for blinkers
     if CP.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS:

@@ -13,7 +13,7 @@ DEFAULT_DISABLE_DELAY = 0.5
 
 
 def disable_ecu(can_recv, can_send, bus=0, addr=0x7d0, sub_addr=None, com_cont_req=b'\x28\x83\x01', timeout=0.1, retry=10,
-                verify_silence_addrs=None, verify_silence_timeout=1.5, post_disable_delay=None):
+                verify_silence_addrs=None, verify_silence_timeout=1.5, post_disable_delay=None, require_silence=False):
   """Silence an ECU by disabling sending and receiving messages using UDS 0x28.
   The ECU will stay silent as long as openpilot keeps sending Tester Present.
 
@@ -39,6 +39,11 @@ def disable_ecu(can_recv, can_send, bus=0, addr=0x7d0, sub_addr=None, com_cont_r
           silence_verified = _verify_ecu_silence(can_recv, bus, verify_silence_addrs, verify_silence_timeout)
           if silence_verified:
             carlog.warning("ECU silence verified")
+          elif require_silence:
+            # the ECU took the session but kept sending (Ioniq 6 ADAS DRV in Ready): report failure so the caller
+            # can fall back, instead of a "disabled" ECU that still trips the relay check
+            carlog.error(f"ECU still transmitting after {verify_silence_timeout}s: not disabled")
+            return False
           else:
             carlog.warning(f"ECU silence verification timed out after {verify_silence_timeout}s, proceeding anyway")
         elif post_disable_delay is not None:
