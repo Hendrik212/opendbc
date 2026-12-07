@@ -36,10 +36,8 @@ def _ioniq6_in_park(can_recv, bus: int, timeout: float = 1.0) -> bool:
 
 
 def _ioniq6_adas_diag(can_recv, can_send, bus: int, addr: int) -> None:
-  """TEST run 2: which partial 0x28 (enable rx, disable tx) the ADAS DRV takes when openpilot starts while the car
-  is Ready. Runs only while /data/adas_diag_test exists and the car is in P. Full 0x28 03 gave NRC 0x22 (run 1)."""
-  acan = 0 if bus == 1 else bus - 1  # LKA-steering harness: A-CAN is bus 0 next to E-CAN bus 1
-
+  """TEST: why the ADAS DRV ignores 0x28 when openpilot starts while the car is Ready. Runs only while
+  /data/adas_diag_test exists and the car is in P; logs every reply (negative ones via isotp 'bad response')."""
   def q(req: bytes, resp: bytes, timeout: float = 0.3) -> bool:
     try:
       r = IsoTpParallelQuery(can_send, can_recv, bus, [(addr, None)], [req], [resp]).get_data(timeout)
@@ -49,34 +47,42 @@ def _ioniq6_adas_diag(can_recv, can_send, bus: int, addr: int) -> None:
     carlog.warning(f"ADASDIAG {req.hex()} -> {'OK ' + next(iter(r.values())).hex() if r else 'no positive reply'}")
     return bool(r)
 
-  def watch(tag: str, dur: float) -> bool:
+  def watch(tag: str, dur: float) -> None:
     t0 = time.monotonic()
-    n1a0, last, n100, changes100, prev100 = 0, t0, 0, 0, None
+    n, last, max_gap, first_gap_end = 0, t0, 0.0, None
     while time.monotonic() - t0 < dur:
       for pkt in can_recv():
         for msg in pkt:
           if msg.src == bus and msg.address == 0x1A0:
-            n1a0, last = n1a0 + 1, time.monotonic()
-          elif msg.src == acan and msg.address == 0x100:
-            n100 += 1
-            body = bytes(msg.dat)[4:16]  # skip checksum/counter/status: yaw, angle, speed
-            changes100 += prev100 is not None and body != prev100
-            prev100 = body
+            now = time.monotonic()
+            if now - last > 0.1 and first_gap_end is None and n > 0:
+              first_gap_end = now - t0
+            max_gap = max(max_gap, now - last)
+            n, last = n + 1, now
       time.sleep(0.005)
     silent_ms = (time.monotonic() - last) * 1000
-    carlog.warning(f"ADASDIAG watch {tag}: ECAN 0x1A0 {n1a0} in {dur:.1f}s, silent at end {silent_ms:.0f} ms; "
-                   + f"A-CAN 0x100 {n100}, content changes {changes100}")
-    return n1a0 == 0 or silent_ms > 500
+    carlog.warning(f"ADASDIAG watch {tag}: 0x1A0 {n} in {dur:.1f}s, max gap {max_gap * 1000:.0f} ms, silent at end {silent_ms:.0f} ms")
 
-  carlog.warning("ADASDIAG2 start (car in P)")
+  carlog.warning("ADASDIAG start (car in P)")
   watch("baseline", 1.0)
-  for req in (b"\x28\x01\xf1", b"\x28\x01\x01", b"\x28\x01\x03"):
-    q(b"\x10\x03", b"\x50\x03")
-    q(req, b"\x68\x01")
-    if watch(f"after {req.hex()}", 1.5):
-      carlog.warning(f"ADASDIAG2 {req.hex()} silenced ECAN")
-      break
-  carlog.warning("ADASDIAG2 end")
+  q(b"\x3e\x00", b"\x7e\x00")
+  q(b"\x10\x03", b"\x50\x03")
+  q(b"\x28\x03\x01", b"\x68\x03")
+  watch("after 28 03 01", 1.5)
+  q(b"\x10\x03", b"\x50\x03")
+  q(b"\x28\x03\x03", b"\x68\x03")
+  watch("after 28 03 03", 1.5)
+  for reset in (b"\x11\x03", b"\x11\x01"):
+    q(reset, bytes([0x51, reset[1]]), 1.0)
+    t0 = time.monotonic()
+    for i in range(15):  # hammer session + 0x28 right after the reset
+      if q(b"\x10\x03", b"\x50\x03", 0.1):
+        ok = q(b"\x28\x03\x01", b"\x68\x03", 0.1)
+        carlog.warning(f"ADASDIAG after {reset.hex()} try {i} at {time.monotonic() - t0:.2f}s: 28 {'accepted' if ok else 'refused'}")
+        if ok:
+          break
+    watch(f"after {reset.hex()}", 3.0)
+  carlog.warning("ADASDIAG end")
 
 
 class CarInterface(CarInterfaceBase):
