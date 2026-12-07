@@ -27,7 +27,7 @@ def ioniq6_adas_early_off_car(CP) -> bool:
   return CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and bool(CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG.value)
 
 
-def _already_silent(can_recv, bus: int, addrs, window: float = 0.5, timeout: float = 1.0) -> bool:
+def _already_silent(can_recv, bus: int, addrs, window: float = 0.2, timeout: float = 1.0) -> bool:
   """True when the bus carries traffic but none of addrs for `window` seconds. A dead bus (nothing at all) is not
   silence: it says nothing about the ECU."""
   start = time.monotonic()
@@ -44,6 +44,18 @@ def _already_silent(can_recv, bus: int, addrs, window: float = 0.5, timeout: flo
       return True
     time.sleep(0.01)
   return False
+
+
+def _ioniq6_power_state(can_recv, bus: int, timeout: float = 0.2) -> int | None:
+  """0x035 byte 16 on ECAN: 2 pre-ready, 3 start button, 4 Ready (1, 6 seen around ignition). None when not seen."""
+  end = time.monotonic() + timeout
+  while time.monotonic() < end:
+    for pkt in can_recv():
+      for msg in pkt:
+        if msg.src == bus and msg.address == 0x35 and len(msg.dat) > 16:
+          return msg.dat[16]
+    time.sleep(0.01)
+  return None
 
 
 def _ioniq6_in_park(can_recv, bus: int, timeout: float = 1.0) -> bool:
@@ -356,8 +368,9 @@ class CarInterface(CarInterfaceBase):
           carlog.error("ADAS DRV still transmitting after soft reset")
         else:
           disabled = True
-      # card tells the driver the car may now go Ready (it only works while the car is pre-ready)
-      CarInterface.adas_drv_off = bool(disabled and is_ioniq6_lka and switching_off)
+      # card tells the driver the car may now go Ready: only while it is not Ready yet
+      if disabled and is_ioniq6_lka and switching_off:
+        CarInterface.adas_drv_off = _ioniq6_power_state(can_recv, bus) not in (3, 4)
 
     # for blinkers
     if CP.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS:

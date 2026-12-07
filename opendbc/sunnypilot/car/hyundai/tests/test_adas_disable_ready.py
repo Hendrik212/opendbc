@@ -21,9 +21,10 @@ def frame(addr, dat, src=ECAN):
   return SimpleNamespace(address=addr, dat=bytes(dat), src=src)
 
 
-def gear_frame(gear):
+def gear_frame(gear, power=2):
   d = bytearray(32)
   d[24] = gear
+  d[16] = power  # 2 pre-ready, 4 Ready
   return frame(0x35, d)
 
 
@@ -37,7 +38,8 @@ def make_cp():
 @pytest.fixture
 def env(monkeypatch):
   calls = {"disable": [], "reset": 0}
-  state = {"silent_after_reset": True, "silent_at_first": False, "gear": 0, "gear_seen": True, "pre_silent": False}
+  state = {"silent_after_reset": True, "silent_at_first": False, "gear": 0, "gear_seen": True, "pre_silent": False,
+           "power": 2}
 
   def fake_disable(can_recv, can_send, **kw):
     calls["disable"].append(kw)
@@ -60,7 +62,7 @@ def env(monkeypatch):
   monkeypatch.setattr(hi, "_already_silent", lambda can_recv, bus, addrs: real_silent(can_recv, bus, addrs, 0.02, 0.1))
 
   def can_recv():
-    frames = [gear_frame(state["gear"])] if state["gear_seen"] else []
+    frames = [gear_frame(state["gear"], state["power"])] if state["gear_seen"] else []
     if not state["pre_silent"]:
       frames.append(frame(0x1A0, b"\0" * 8))
     return [frames]
@@ -145,3 +147,11 @@ def test_already_silent_needs_traffic():
   assert not hi._already_silent(lambda: [[frame(0x1A0, b"\0" * 8)]], ECAN, [0x1A0], 0.02, 0.1)
   assert not hi._already_silent(lambda: [[frame(0x35, b"\0" * 32, src=0)]], ECAN, [0x1A0], 0.02, 0.1)  # other bus
   assert hi._already_silent(lambda: [[frame(0x35, b"\0" * 32)]], ECAN, [0x1A0], 0.02, 0.1)
+
+
+def test_no_start_prompt_when_ready(env):
+  calls, state, can_recv = env
+  state["pre_silent"] = True
+  state["power"] = 4  # pandad switched it off at the start button, the car is Ready by now
+  init(can_recv)
+  assert not hi.CarInterface.adas_drv_off
