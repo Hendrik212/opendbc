@@ -79,6 +79,7 @@ def test_silent_at_once_no_reset(env):
   state["silent_at_first"] = True
   init(can_recv)
   assert calls["reset"] == 0 and len(calls["disable"]) == 1
+  assert hi.CarInterface.adas_drv_off  # card shows "start the car now"
 
 
 def test_still_sending_in_park_resets_and_retries(env):
@@ -86,6 +87,7 @@ def test_still_sending_in_park_resets_and_retries(env):
   state["gear"] = 0  # P
   init(can_recv)
   assert calls["reset"] == 1 and len(calls["disable"]) == 2
+  assert hi.CarInterface.adas_drv_off
 
 
 @pytest.mark.parametrize("gear", [5, 6, 7])  # D, N, R
@@ -94,6 +96,7 @@ def test_still_sending_not_in_park_no_reset(env, gear):
   state["gear"] = gear
   init(can_recv)
   assert calls["reset"] == 0 and len(calls["disable"]) == 1
+  assert not hi.CarInterface.adas_drv_off  # still transmitting: no prompt
 
 
 def test_gear_unknown_no_reset(env, monkeypatch):
@@ -134,6 +137,7 @@ def test_deinit_request_not_skipped(env, monkeypatch):
   CP, CP_SP = make_cp()
   hi.CarInterface.init(CP, CP_SP, can_recv, lambda msgs: None, communication_control=b"\x28\x80\x01")
   assert len(calls["disable"]) == 1  # switching back on always goes out
+  assert not hi.CarInterface.adas_drv_off
 
 
 def test_already_silent_needs_traffic():

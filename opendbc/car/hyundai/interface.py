@@ -295,6 +295,7 @@ class CarInterface(CarInterfaceBase):
   @staticmethod
   def init(CP, CP_SP, can_recv, can_send, communication_control=None):
     switching_off = communication_control is None  # deinit passes enable rx/tx
+    CarInterface.adas_drv_off = False
     # 0x80 silences response
     if communication_control is None:
       communication_control = bytes([uds.SERVICE_TYPE.COMMUNICATION_CONTROL, 0x80 | uds.CONTROL_TYPE.DISABLE_RX_DISABLE_TX, uds.MESSAGE_TYPE.NORMAL])
@@ -353,10 +354,16 @@ class CarInterface(CarInterfaceBase):
         if not disable_ecu(can_recv, can_send, bus=bus, addr=addr, com_cont_req=communication_control,
                            verify_silence_addrs=verify_addrs, verify_silence_timeout=5.0, require_silence=True):
           carlog.error("ADAS DRV still transmitting after soft reset")
+        else:
+          disabled = True
+      # card tells the driver the car may now go Ready (it only works while the car is pre-ready)
+      CarInterface.adas_drv_off = bool(disabled and is_ioniq6_lka and switching_off)
 
     # for blinkers
     if CP.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS:
       disable_ecu(can_recv, can_send, bus=CanBus(CP).ECAN, addr=0x7B1, com_cont_req=communication_control)
+
+  adas_drv_off = False  # set by init(): the Ioniq 6 ADAS DRV was switched off and is silent
 
   @staticmethod
   def deinit(CP, can_recv, can_send):
