@@ -4,6 +4,7 @@ from opendbc.car import get_safety_config, structs, uds
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, HyundaiSafetyFlags
 from opendbc.car.interfaces import CarInterfaceBase
+from opendbc.car.carlog import carlog
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.isotp_parallel_query import IsoTpParallelQuery
 from opendbc.car.hyundai.carcontroller import CarController
@@ -260,6 +261,14 @@ class CarInterface(CarInterfaceBase):
     # 0x80 silences response
     if communication_control is None:
       communication_control = bytes([uds.SERVICE_TYPE.COMMUNICATION_CONTROL, 0x80 | uds.CONTROL_TYPE.DISABLE_RX_DISABLE_TX, uds.MESSAGE_TYPE.NORMAL])
+      # TEST (radar-feed-test): /data/adas_cc_test = "<controlType><communicationType>" hex, e.g. "81F1" (enable rx,
+      # disable tx, only the network the request came in on). Partial ADAS DRV switch-off experiment, parked only.
+      try:
+        with open("/data/adas_cc_test") as f:
+          communication_control = bytes([uds.SERVICE_TYPE.COMMUNICATION_CONTROL]) + bytes.fromhex(f.read().strip())
+        carlog.warning(f"TEST adas comm control override: {communication_control.hex()}")
+      except (OSError, ValueError):
+        pass
 
     if CP.openpilotLongitudinalControl and not ((CP.flags & (HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CAMERA_SCC)) or
                                                 (CP_SP.flags & HyundaiFlagsSP.ENHANCED_SCC)):
