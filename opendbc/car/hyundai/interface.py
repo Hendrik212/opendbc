@@ -1,3 +1,4 @@
+import os
 import time
 
 from opendbc.car import get_safety_config, structs, uds
@@ -32,6 +33,56 @@ def _ioniq6_in_park(can_recv, bus: int, timeout: float = 1.0) -> bool:
           return (msg.dat[24] & 0x7) == 0
     time.sleep(0.01)
   return False
+
+
+def _ioniq6_adas_diag(can_recv, can_send, bus: int, addr: int) -> None:
+  """TEST: why the ADAS DRV ignores 0x28 when openpilot starts while the car is Ready. Runs only while
+  /data/adas_diag_test exists and the car is in P; logs every reply (negative ones via isotp 'bad response')."""
+  def q(req: bytes, resp: bytes, timeout: float = 0.3) -> bool:
+    try:
+      r = IsoTpParallelQuery(can_send, can_recv, bus, [(addr, None)], [req], [resp]).get_data(timeout)
+    except Exception as e:
+      carlog.warning(f"ADASDIAG {req.hex()} exception {e}")
+      return False
+    carlog.warning(f"ADASDIAG {req.hex()} -> {'OK ' + next(iter(r.values())).hex() if r else 'no positive reply'}")
+    return bool(r)
+
+  def watch(tag: str, dur: float) -> None:
+    t0 = time.monotonic()
+    n, last, max_gap, first_gap_end = 0, t0, 0.0, None
+    while time.monotonic() - t0 < dur:
+      for pkt in can_recv():
+        for msg in pkt:
+          if msg.src == bus and msg.address == 0x1A0:
+            now = time.monotonic()
+            if now - last > 0.1 and first_gap_end is None and n > 0:
+              first_gap_end = now - t0
+            max_gap = max(max_gap, now - last)
+            n, last = n + 1, now
+      time.sleep(0.005)
+    silent_ms = (time.monotonic() - last) * 1000
+    carlog.warning(f"ADASDIAG watch {tag}: 0x1A0 {n} in {dur:.1f}s, max gap {max_gap * 1000:.0f} ms, silent at end {silent_ms:.0f} ms")
+
+  carlog.warning("ADASDIAG start (car in P)")
+  watch("baseline", 1.0)
+  q(b"\x3e\x00", b"\x7e\x00")
+  q(b"\x10\x03", b"\x50\x03")
+  q(b"\x28\x03\x01", b"\x68\x03")
+  watch("after 28 03 01", 1.5)
+  q(b"\x10\x03", b"\x50\x03")
+  q(b"\x28\x03\x03", b"\x68\x03")
+  watch("after 28 03 03", 1.5)
+  for reset in (b"\x11\x03", b"\x11\x01"):
+    q(reset, bytes([0x51, reset[1]]), 1.0)
+    t0 = time.monotonic()
+    for i in range(15):  # hammer session + 0x28 right after the reset
+      if q(b"\x10\x03", b"\x50\x03", 0.1):
+        ok = q(b"\x28\x03\x01", b"\x68\x03", 0.1)
+        carlog.warning(f"ADASDIAG after {reset.hex()} try {i} at {time.monotonic() - t0:.2f}s: 28 {'accepted' if ok else 'refused'}")
+        if ok:
+          break
+    watch(f"after {reset.hex()}", 3.0)
+  carlog.warning("ADASDIAG end")
 
 
 class CarInterface(CarInterfaceBase):
@@ -298,6 +349,8 @@ class CarInterface(CarInterfaceBase):
         verify_addrs = [0x1A0]
 
       is_ioniq6_lka = CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and bool(CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG.value)
+      if is_ioniq6_lka and os.path.exists("/data/adas_diag_test") and _ioniq6_in_park(can_recv, bus):
+        _ioniq6_adas_diag(can_recv, can_send, bus, addr)
       disabled = disable_ecu(can_recv, can_send, bus=bus, addr=addr, com_cont_req=communication_control,
                              verify_silence_addrs=verify_addrs, verify_silence_timeout=5.0, require_silence=is_ioniq6_lka)
 
