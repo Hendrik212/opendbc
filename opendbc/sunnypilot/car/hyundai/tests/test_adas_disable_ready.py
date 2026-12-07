@@ -2,7 +2,8 @@
 
 Routes 2c9-2cb: the ECU took the extended session, ignored 0x28 and kept sending 0x1A0, disable_ecu still returned True,
 so the soft-reset fallback never ran and the panda raised relayMalfunction. Now a still-transmitting ECU counts as a
-failure, and the reset only runs in P.
+failure, and the reset only runs in P. When pandad already switched the ECU off at ignition (0x1A0 silent while the
+bus is busy), init leaves it alone: a second 0x28 in Ready would only get NRC 0x22.
 """
 from types import SimpleNamespace
 
@@ -36,7 +37,7 @@ def make_cp():
 @pytest.fixture
 def env(monkeypatch):
   calls = {"disable": [], "reset": 0}
-  state = {"silent_after_reset": True, "silent_at_first": False, "gear": 0, "gear_seen": True}
+  state = {"silent_after_reset": True, "silent_at_first": False, "gear": 0, "gear_seen": True, "pre_silent": False}
 
   def fake_disable(can_recv, can_send, **kw):
     calls["disable"].append(kw)
@@ -55,9 +56,14 @@ def env(monkeypatch):
   monkeypatch.setattr(hi, "disable_ecu", fake_disable)
   monkeypatch.setattr(hi, "IsoTpParallelQuery", FakeQuery)
   monkeypatch.setattr(hi.time, "sleep", lambda s: None)
+  real_silent = hi._already_silent
+  monkeypatch.setattr(hi, "_already_silent", lambda can_recv, bus, addrs: real_silent(can_recv, bus, addrs, 0.02, 0.1))
 
   def can_recv():
-    return [[gear_frame(state["gear"])]] if state["gear_seen"] else [[frame(0x1A0, b"\0" * 8)]]
+    frames = [gear_frame(state["gear"])] if state["gear_seen"] else []
+    if not state["pre_silent"]:
+      frames.append(frame(0x1A0, b"\0" * 8))
+    return [frames]
 
   return calls, state, can_recv
 
@@ -112,3 +118,26 @@ def test_disable_ecu_require_silence_reports_failure(monkeypatch):
   kw = dict(bus=ECAN, addr=0x730, verify_silence_addrs=[0x1A0], verify_silence_timeout=0.01)
   assert de.disable_ecu(list, lambda m: None, require_silence=True, **kw) is False
   assert de.disable_ecu(list, lambda m: None, **kw) is True  # other brands: unchanged
+
+
+def test_already_silent_skips_switch_off(env):
+  calls, state, can_recv = env
+  state["pre_silent"] = True  # pandad got it at ignition
+  init(can_recv)
+  assert calls["disable"] == [] and calls["reset"] == 0
+
+
+def test_deinit_request_not_skipped(env, monkeypatch):
+  calls, state, can_recv = env
+  state["pre_silent"] = True
+  monkeypatch.setattr(hi, "disable_ecu", lambda *a, **kw: calls["disable"].append(kw) or True)
+  CP, CP_SP = make_cp()
+  hi.CarInterface.init(CP, CP_SP, can_recv, lambda msgs: None, communication_control=b"\x28\x80\x01")
+  assert len(calls["disable"]) == 1  # switching back on always goes out
+
+
+def test_already_silent_needs_traffic():
+  assert not hi._already_silent(list, ECAN, [0x1A0], 0.02, 0.1)  # dead bus says nothing about the ECU
+  assert not hi._already_silent(lambda: [[frame(0x1A0, b"\0" * 8)]], ECAN, [0x1A0], 0.02, 0.1)
+  assert not hi._already_silent(lambda: [[frame(0x35, b"\0" * 32, src=0)]], ECAN, [0x1A0], 0.02, 0.1)  # other bus
+  assert hi._already_silent(lambda: [[frame(0x35, b"\0" * 32)]], ECAN, [0x1A0], 0.02, 0.1)

@@ -22,6 +22,30 @@ Ecu = structs.CarParams.Ecu
 ENABLE_BUTTONS = (ButtonType.accelCruise, ButtonType.decelCruise, ButtonType.cancel, ButtonType.mainCruise)
 
 
+def ioniq6_adas_early_off_car(CP) -> bool:
+  """Ioniq 6 on the LKA steering path: openpilot long switches the ADAS DRV (0x730, ECAN) off."""
+  return CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and bool(CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG.value)
+
+
+def _already_silent(can_recv, bus: int, addrs, window: float = 0.5, timeout: float = 1.0) -> bool:
+  """True when the bus carries traffic but none of addrs for `window` seconds. A dead bus (nothing at all) is not
+  silence: it says nothing about the ECU."""
+  start = time.monotonic()
+  last_hit = start
+  traffic = False
+  while (now := time.monotonic()) - start < timeout:
+    for pkt in can_recv():
+      for msg in pkt:
+        if msg.src == bus:
+          traffic = True
+          if msg.address in addrs:
+            last_hit = now
+    if traffic and now - last_hit >= window:
+      return True
+    time.sleep(0.01)
+  return False
+
+
 def _ioniq6_in_park(can_recv, bus: int, timeout: float = 1.0) -> bool:
   """Gear P from ACCELERATOR (0x35) byte 24 (DBC GEAR, 0 = P) on ECAN. False when not seen within timeout."""
   end = time.monotonic() + timeout
@@ -270,6 +294,7 @@ class CarInterface(CarInterfaceBase):
 
   @staticmethod
   def init(CP, CP_SP, can_recv, can_send, communication_control=None):
+    switching_off = communication_control is None  # deinit passes enable rx/tx
     # 0x80 silences response
     if communication_control is None:
       communication_control = bytes([uds.SERVICE_TYPE.COMMUNICATION_CONTROL, 0x80 | uds.CONTROL_TYPE.DISABLE_RX_DISABLE_TX, uds.MESSAGE_TYPE.NORMAL])
@@ -297,9 +322,16 @@ class CarInterface(CarInterfaceBase):
       else:
         verify_addrs = [0x1A0]
 
-      is_ioniq6_lka = CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and bool(CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG.value)
-      disabled = disable_ecu(can_recv, can_send, bus=bus, addr=addr, com_cont_req=communication_control,
-                             verify_silence_addrs=verify_addrs, verify_silence_timeout=5.0, require_silence=is_ioniq6_lka)
+      is_ioniq6_lka = ioniq6_adas_early_off_car(CP)
+      # pandad switches the ADAS DRV off at ignition, while the car is still pre-ready (/data/adas_early_off, written
+      # by card): by the time we get here the car may be Ready and would refuse 0x28 with NRC 0x22. A second
+      # session request is not needed then, so leave the ECU alone; pandad's tester present has kept it silent.
+      if is_ioniq6_lka and switching_off and _already_silent(can_recv, bus, verify_addrs):
+        carlog.warning("ADAS DRV already silent (switched off by pandad at ignition)")
+        disabled = True
+      else:
+        disabled = disable_ecu(can_recv, can_send, bus=bus, addr=addr, com_cont_req=communication_control,
+                               verify_silence_addrs=verify_addrs, verify_silence_timeout=5.0, require_silence=is_ioniq6_lka)
 
       # Ioniq 6: ADAS ECU at 0x730 ignores UDS commands when the car is started directly into
       # full ready state. A soft reset (0x11 0x03) forces the ECU to reboot, creating a brief
